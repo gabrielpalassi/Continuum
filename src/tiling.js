@@ -1681,13 +1681,11 @@ export class TilingManager {
             let totalHeight = 0;
             let maxRowWidth = 0;
             let windowIndex = 0;
-            let currentRowHeight = 0;
-            let currentRowWidth = 0;
             let overflow = false;
 
             for (let r = 0; r < rows; r++) {
-                currentRowHeight = 0;
-                currentRowWidth = 0;
+                let currentRowHeight = 0;
+                let currentRowWidth = 0;
                 const count = windowsPerRow[r];
 
                 for (let i = 0; i < count; i++) {

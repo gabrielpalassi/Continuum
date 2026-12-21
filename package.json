@@ -15,14 +15,13 @@
     "test:all": "bun run test && bun run test:integration",
     "fmt": "bun fmt --no-script --check .",
     "fmt:fix": "bun fmt --no-script .",
-    "lint": "bun run --bun eslint .",
-    "lint:fix": "bun run --bun eslint . --fix",
+    "lint": "bun lint --no-script .",
+    "lint:fix": "bun lint --no-script --fix .",
     "fmt-lint": "bun run fmt && bun run lint",
     "fmt-lint:fix": "bun run fmt:fix && bun run lint:fix"
   },
   "devDependencies": {
-    "eslint": "^9.19.0",
     "eslint-plugin-jsdoc": "^50.6.9"
   },
-  "packageManager": "bun@1.4.4"
+  "packageManager": "bun@1.5.0"
 }

@@ -221,7 +221,8 @@ export async function runScenario({expectAnimation = false} = {}) {
             }, 'the released window to take the hinted geometry');
         } catch (error) {
             throw new Error(
-                `${error.message}; hinted=${JSON.stringify(hintedRect)}, actual=${JSON.stringify(frame(dragged))}`
+                `${error.message}; hinted=${JSON.stringify(hintedRect)}, actual=${JSON.stringify(frame(dragged))}`,
+                {cause: error}
             );
         }
         const placed = frame(dragged);

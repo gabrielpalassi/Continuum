@@ -15,7 +15,7 @@ Requirements:
 
 - GNOME Shell 50 or 51
 - `gnome-extensions` for packaging and installation
-- Bun 1.4.4 or newer for development
+- Bun 1.5.0 or newer for development
 
 Continuum is not published to the GNOME Extensions website. Clone the repository, then build and install it:
 
@@ -82,7 +82,7 @@ Run the same formatting and linting checks expected before committing:
 bun run fmt-lint
 ```
 
-Formatting uses Bun’s built-in `bun fmt` with settings in `bunfig.toml`; linting uses ESLint.
+Bun runs both `bun fmt` and `bun lint` using `bunfig.toml`. Linting also uses `eslint-plugin-jsdoc` for documentation checks.
 
 Use `bun run fmt-lint:fix` to apply automatic fixes. The individual commands `bun run fmt`, `bun run fmt:fix`, `bun run lint`, and `bun run lint:fix` are also available.
 
