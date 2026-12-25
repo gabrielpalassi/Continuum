@@ -4,12 +4,16 @@ The integration scenarios treat Continuum as a black box. Their expectations
 come from the user-facing behavior documented in the project README and schema,
 not from internal implementation details.
 
-Run fast policy tests with Bun (layout decisions, mosaic state, Shell-object liveness and state,
-and shortcut/schema contracts):
+Run fast policy tests with Bun (layout decisions, mosaic state, Shell-object liveness,
+workspace occupancy, Overview ownership, and shortcut/schema contracts):
 
 ```bash
 bun run test
 ```
+
+The [workspace tests](workspaceOverview.test.js) simulate GNOME window hints, redraws,
+and close animation timers. They cover startup windows, rapid switches, monitor
+settings, and preserving a manually opened Overview.
 
 These tests are specification-first. A red test is retained when it exposes a
 credible policy or safety defect; the suite is not required to be green during

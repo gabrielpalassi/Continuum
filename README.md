@@ -54,10 +54,7 @@ Compared with [Mosaic WM](https://github.com/CleoMenezesJr/MosaicWM), Continuum:
 
 ### Foresight Reborn
 
-Compared with
-[Foresight Reborn](https://github.com/gabrielpalassi/ForesightReborn), Continuum:
-
-- Coordinates overview behavior with mosaic layout changes (Moisaic WM integration).
+Continuum coordinates [Foresight Reborn](https://github.com/gabrielpalassi/ForesightReborn)'s Overview behavior with mosaic layout changes. It uses GNOME's window type and skip-taskbar hint to recognize startup windows. When a splash screen becomes interactive, Continuum dismisses an automatically opened Overview and leaves a manually opened one alone.
 
 ### NoAnnoyance v2
 
@@ -75,6 +72,8 @@ bun install --frozen-lockfile
 ```
 
 ### Checks
+
+Run the fast policy tests with `bun run test`. For changes that need a real GNOME Shell session, run `bun run test:integration`. See the [test strategy](test/README.md) for requirements and coverage.
 
 Run the same formatting and linting checks expected before committing:
 
