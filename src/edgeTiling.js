@@ -631,11 +631,8 @@ export class EdgeTilingManager {
     // so such a window stays in the mosaic (miniaturized) instead of being paired as a half-tile.
     isEdgeTileable(window, zoneRect) {
         if (!this._canResize(window)) return false;
-        if (zoneRect && window.get_max_size) {
-            const [hasMax, maxW, maxH] = window.get_max_size();
-            if (hasMax && maxW > 0 && maxH > 0 && (maxW < zoneRect.width || maxH < zoneRect.height))
-                return false;
-        }
+        const max = zoneRect && this._tilingManager?.getWindowMaximumSize(window);
+        if (max && (max.width < zoneRect.width || max.height < zoneRect.height)) return false;
         return true;
     }
 

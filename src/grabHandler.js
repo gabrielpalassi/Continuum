@@ -849,7 +849,9 @@ export class GrabHandler {
                 ShellState.remove(window, 'userMoveOrigin');
             }
         } else {
-            this._stopReordering(window, true);
+            const resizing = isResizeGrabOp(grabpo);
+            this._stopReordering(window, true, resizing);
+            if (resizing) this._ext.resizeHandler.abandonResize();
         }
 
         this.clearGhostWindows();

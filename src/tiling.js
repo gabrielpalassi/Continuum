@@ -7,6 +7,7 @@
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Mtk from 'gi://Mtk';
 import * as Logger from './logger.js';
 import * as constants from './constants.js';
 import {TileZone} from './constants.js';
@@ -20,7 +21,7 @@ import {
     PENDING_MINIATURE,
 } from './shellState.js';
 import {getMiniatureSize, placeMiniatureAt} from './miniature.js';
-import {isWindowAlive} from './shellState.js';
+import {isWindowAlive, isWorkspaceAlive} from './shellState.js';
 import {
     enumerateTileSlots,
     generateBoundedLayoutCandidates,
@@ -31,6 +32,54 @@ import {
     shouldStopDragLayoutSearch,
 } from './layoutPlanning.js';
 import {getAnimationDuration, monotonicNow} from './timing.js';
+
+// Mutter includes client-side shadows in size hints. Layouts use frame coordinates.
+function frameSize(window, width, height) {
+    if (!window.client_rect_to_frame_rect) return {width, height};
+    const frame = window.client_rect_to_frame_rect(new Mtk.Rectangle({x: 0, y: 0, width, height}));
+    return {width: Math.max(0, frame.width), height: Math.max(0, frame.height)};
+}
+
+function center(rect) {
+    return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+}
+
+// Prefer crossing one neighbor in the same lane. A shift that only recenters
+// the layout is a fallback when no candidate actually passes a neighbor.
+function swapStep(positions, id, current, axis, sign) {
+    const focus = positions.find(p => p.id === id);
+    if (!focus) return null;
+    const from = current.get(id);
+    const to = center(focus);
+    const margin = constants.KEYBOARD_RECOMPOSE_MIN_DISPLACEMENT_PX;
+    const displacement = sign * (to[axis] - from[axis]);
+    if (displacement < margin) return null;
+
+    const cross = axis === 'x' ? 'y' : 'x';
+    const span = axis === 'x' ? 'height' : 'width';
+    let passed = 0;
+    let othersMoved = 0;
+    for (const pos of positions) {
+        if (pos.id === id) continue;
+        const before = current.get(pos.id);
+        const after = center(pos);
+        if (
+            Math.abs(after[cross] - to[cross]) < (pos[span] + focus[span]) / 2 &&
+            sign * (before[axis] - from[axis]) > margin &&
+            sign * (to[axis] - after[axis]) > margin
+        )
+            passed++;
+        othersMoved += Math.hypot(after.x - before.x, after.y - before.y);
+    }
+    return {rank: passed || Infinity, othersMoved, displacement};
+}
+
+function smallerStep(step, best) {
+    if (!best) return true;
+    if (step.rank !== best.rank) return step.rank < best.rank;
+    if (step.othersMoved !== best.othersMoved) return step.othersMoved < best.othersMoved;
+    return step.displacement < best.displacement;
+}
 
 export class TilingManager {
     constructor() {
@@ -45,6 +94,7 @@ export class TilingManager {
         // During a drag the drag layouts are the single source of truth for geometry: the cursor
         // picks one and the drop pins it, so a tile that places windows on its own fights them.
         this._dragLayoutHint = null;
+        this._dragPreviewMonitor = null;
 
         this._edgeTilingManager = null;
         this._drawingManager = null;
@@ -223,8 +273,9 @@ export class TilingManager {
         if (window.get_min_size) {
             const [hasHint, minW, minH] = window.get_min_size();
             if (hasHint) {
-                baseW = Math.max(minW, baseW);
-                baseH = Math.max(minH, baseH);
+                const size = frameSize(window, minW, minH);
+                baseW = Math.max(size.width, baseW);
+                baseH = Math.max(size.height, baseH);
             }
         }
 
@@ -250,7 +301,7 @@ export class TilingManager {
     getWindowMaximumSize(window) {
         if (window.get_max_size) {
             const [hasHint, maxW, maxH] = window.get_max_size();
-            if (hasHint && maxW > 0 && maxH > 0) return {width: maxW, height: maxH};
+            if (hasHint && maxW > 0 && maxH > 0) return frameSize(window, maxW, maxH);
         }
         return null;
     }
@@ -345,6 +396,7 @@ export class TilingManager {
         this.dragRemainingSpace = null;
         this._dragMiniaturizationAllowed = true;
         this._dragLayoutHint = null;
+        this._dragPreviewMonitor = null;
         this.invalidateLayoutCache();
     }
 
@@ -355,6 +407,7 @@ export class TilingManager {
     }
 
     setDragRemainingSpace(space) {
+        this._dragPreviewMonitor = null;
         this.dragRemainingSpace = space;
     }
 
@@ -497,6 +550,7 @@ export class TilingManager {
     }
 
     applyDragLayout(positions, workspace, monitor) {
+        this._dragPreviewMonitor = monitor;
         const meta_windows = this._windowingManager.getMonitorWorkspaceWindows(workspace, monitor);
 
         if (this._drawingManager) {
@@ -671,8 +725,7 @@ export class TilingManager {
         this.applyOrderOp(workspace, order);
     }
 
-    // Pick the composition that moves the focused window's center farthest in `direction`.
-    // Returns { shape, order, displacement } or null if nothing beats the min threshold.
+    // Move one slot while preserving the relative order of the other windows.
     bestRecomposition(workspace, monitor, focusedWindow, direction) {
         const startTime = GLib.get_monotonic_time();
         let meta_windows = this._windowingManager.getMonitorWorkspaceWindows(workspace, monitor);
@@ -705,8 +758,11 @@ export class TilingManager {
         const focused = descriptors.find(w => w.id === focusedWindow.get_id());
         if (!focused) return null;
         const others = descriptors.filter(w => w.id !== focusedWindow.get_id());
-        const f0 = focusedWindow.get_frame_rect();
-        const cur = {cx: f0.x + f0.width / 2, cy: f0.y + f0.height / 2};
+        const ranks = this._layoutHistory.get(workspace)?.get(monitor)?.ranks;
+        if (ranks) others.sort((a, b) => (ranks.get(a.id) ?? n) - (ranks.get(b.id) ?? n));
+        const current = new Map(
+            descriptors.map(w => [w.id, center(MosaicModel.geometryOf(w.metaWindow))])
+        );
         const sign = direction === 'right' || direction === 'down' ? 1 : -1;
         const axis = direction === 'left' || direction === 'right' ? 'x' : 'y';
 
@@ -724,15 +780,9 @@ export class TilingManager {
                 const result = this._placeByShape(ordered, workArea, spacing, shape, useVertical);
                 if (result.overflow) continue;
                 const positions = this._extractLayoutPositions(result, workArea);
-                const fp = positions.find(p => p.id === focusedWindow.get_id());
-                if (!fp) continue;
-                const center = axis === 'x' ? fp.x + fp.width / 2 : fp.y + fp.height / 2;
-                const disp = sign * (center - (axis === 'x' ? cur.cx : cur.cy));
-                if (
-                    disp >= constants.KEYBOARD_RECOMPOSE_MIN_DISPLACEMENT_PX &&
-                    (!best || disp > best.displacement)
-                )
-                    best = {shape, order: ordered.map(w => w.id), displacement: disp};
+                const step = swapStep(positions, focused.id, current, axis, sign);
+                if (step && smallerStep(step, best))
+                    best = {...step, shape, order: ordered.map(w => w.id)};
             }
         }
         return best;
@@ -1771,6 +1821,11 @@ export class TilingManager {
 
         meta_windows = meta_windows.filter(w => !ShellState.get(w, 'pendingInQueue'));
 
+        // The window can still report the source monitor while the pointer has
+        // already placed its preview elsewhere. Leave the source slot vacant.
+        if (this._dragPreviewMonitor !== null && current_monitor !== this._dragPreviewMonitor)
+            meta_windows = meta_windows.filter(w => !this.masks.has(w.get_id()));
+
         if (window && excludeFromTiling) {
             const windowId = window.get_id();
             meta_windows = meta_windows.filter(w => w.get_id() !== windowId);
@@ -1883,7 +1938,7 @@ export class TilingManager {
                 slot.y,
                 this.masks,
                 this.isDragging,
-                this._drawingManager,
+                this._dragPreviewMonitor === null ? this._drawingManager : null,
                 dryRun
             );
         }
@@ -2001,7 +2056,7 @@ export class TilingManager {
     // extension enable, since tileWorkspaceWindows's overflow path needs a
     // "newly added" reference window and can't handle this.
     enforceWorkspaceFit(workspace, monitor) {
-        if (!workspace || workspace.index() < 0) return;
+        if (!isWorkspaceAlive(workspace)) return;
 
         const workArea = this._clampedWorkArea(workspace, monitor);
         if (!workArea || workArea.width <= 0 || workArea.height <= 0) return;
@@ -2067,10 +2122,8 @@ export class TilingManager {
         dryRun = false,
         isRecursive = false
     ) {
-        if (!workspace || workspace.index() < 0) {
-            Logger.log(
-                `tileWorkspaceWindows: Invalid workspace (index=${workspace?.index?.() ?? 'null'}) - skipping`
-            );
+        if (!isWorkspaceAlive(workspace)) {
+            Logger.log('tileWorkspaceWindows: workspace missing or removed, skipping');
             return {overflow: false, layout: null};
         }
 
@@ -2091,7 +2144,8 @@ export class TilingManager {
             `tileWorkspaceWindows: Starting for workspace ${workspace.index()} (isRecursive=${isRecursive})`
         );
 
-        if (!isRecursive && !dryRun) {
+        // A delayed source-monitor resize must not erase the destination hint.
+        if (!isRecursive && !dryRun && this._dragPreviewMonitor === null) {
             this.destroyMasks();
         }
 

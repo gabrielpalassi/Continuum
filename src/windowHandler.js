@@ -1025,12 +1025,8 @@ export class WindowHandler {
         }
     }
 
-    // Deduped via closeRetileHandledAt since both close signals land here; whichever
-    // gets here first does the work, the other (often arriving much later behind
-    // afterAnimations) skips. No time expiry: a close never repeats, a DnD move clears
-    // the flag on re-enqueue, and an overflow move never claims at all since it never
-    // re-enqueues (a stale claim would block the retile at the window's real close).
-    // Options below capture real behavioral differences between the two callers, not duplication.
+    // Only an actual close fires two signals for the same departure. A moved
+    // window can leave another workspace later without ever being re-enqueued.
     _retileAfterWindowGone(
         removedWindow,
         remainingWindows,
@@ -1058,7 +1054,11 @@ export class WindowHandler {
             );
             return {settleDelay: 0};
         }
-        if (!wasMovedByOverflow) ShellState.set(removedWindow, 'closeRetileHandledAt', true);
+        if (
+            ShellState.get(removedWindow, 'closeFinalizationPending') ||
+            !isWindowAlive(removedWindow)
+        )
+            ShellState.set(removedWindow, 'closeRetileHandledAt', true);
 
         if (cleanSmartResizingFlags) {
             Logger.log('[SMART RESIZE] Cleaning up transient flags for remaining windows');
@@ -1198,9 +1198,6 @@ export class WindowHandler {
 
     enqueueWindowForEvaluation(window, workspace, monitor) {
         const windowId = window.get_id();
-        // A (re)considered window voids any earlier close-retile dedup claim; cleared
-        // before the dedupe returns below so a skipped re-enqueue still resets it.
-        ShellState.remove(window, 'closeRetileHandledAt');
         if (this._evaluationQueue.some(entry => entry.window.get_id() === windowId)) {
             Logger.log(`Skipping duplicate enqueue for window ${windowId}`);
             return;
@@ -1259,11 +1256,11 @@ export class WindowHandler {
             ShellState.remove(window, 'arrivedFromDnD');
 
             // Guard against invalid workspace (can occur if workspace was removed during async smart resize)
-            if (workspace.index() < 0) {
+            if (!isWorkspaceAlive(workspace)) {
                 const currentWorkspace = window.get_workspace();
-                if (currentWorkspace && currentWorkspace.index() >= 0) {
+                if (isWorkspaceAlive(currentWorkspace)) {
                     Logger.log(
-                        `Evaluation queue: stale workspace (index -1), using window's current WS-${currentWorkspace.index()}`
+                        `Evaluation queue: removed workspace, using window's current WS-${currentWorkspace.index()}`
                     );
                     workspace = currentWorkspace;
                 } else {
@@ -1277,13 +1274,16 @@ export class WindowHandler {
 
             // Use the active workspace as the source of truth to detect manual user switches.
             const activeWorkspace = this.windowingManager.getWorkspace();
+            // Dynamic workspaces can disappear while the previous placement settles.
+            if (!isWorkspaceAlive(lastOverflowWorkspace)) lastOverflowWorkspace = null;
+            if (!isWorkspaceAlive(expectedWorkspace)) expectedWorkspace = null;
             const targetWorkspace = lastOverflowWorkspace || expectedWorkspace || workspace;
 
             if (
                 !arrivedFromDnD &&
                 activeWorkspace &&
                 targetWorkspace &&
-                activeWorkspace.index() !== targetWorkspace.index()
+                activeWorkspace !== targetWorkspace
             ) {
                 Logger.log(
                     `Evaluation queue: User switched to WS-${activeWorkspace.index()} during processing (expected WS-${targetWorkspace.index()}) - following user`
@@ -1294,7 +1294,7 @@ export class WindowHandler {
                 window.change_workspace(workspace);
             } else if (lastOverflowWorkspace && lastOverflowWorkspace !== workspace) {
                 // Check if the overflow destination already failed, stop cascading to prevent loops
-                if (overflowedWorkspaces.has(lastOverflowWorkspace.index())) {
+                if (overflowedWorkspaces.has(lastOverflowWorkspace)) {
                     Logger.log(
                         `Evaluation queue: overflow destination WS-${lastOverflowWorkspace.index()} already failed - stopping cascade, window ${window.get_id()} stays on WS-${workspace.index()}`
                     );
@@ -1326,8 +1326,8 @@ export class WindowHandler {
                     monitor,
                     arrivedFromDnD
                 );
-                if (resultWorkspace && resultWorkspace.index() !== workspace.index()) {
-                    overflowedWorkspaces.add(workspace.index());
+                if (resultWorkspace && resultWorkspace !== workspace) {
+                    overflowedWorkspaces.add(workspace);
                     lastOverflowWorkspace = resultWorkspace;
                     expectedWorkspace = resultWorkspace;
                 }
@@ -2175,14 +2175,17 @@ export class WindowHandler {
         // 'window-removed' signal land here, so dedupe to keep the retile/restore
         // pipeline (and miniature auto-restore) from running twice.
         const now = monotonicNow();
-        const lastHandled = ShellState.get(window, 'removalHandledAt');
-        if (lastHandled && now - lastHandled < constants.SAFETY_TIMEOUT_BUFFER_MS) {
+        const lastHandled = ShellState.get(window, 'lastRemoval');
+        if (
+            lastHandled?.workspace === workspace &&
+            now - lastHandled.time < constants.SAFETY_TIMEOUT_BUFFER_MS
+        ) {
             Logger.log(
                 `onWindowRemoved: duplicate removal event for ${window.get_id()} - skipping`
             );
             return;
         }
-        ShellState.set(window, 'removalHandledAt', now);
+        ShellState.set(window, 'lastRemoval', {workspace, time: now});
 
         ShellState.set(window, 'previousWorkspace', workspace.index());
         ShellState.set(window, 'removedTimestamp', now);
@@ -2219,7 +2222,7 @@ export class WindowHandler {
                 ? ShellState.get(window, 'leftMonitor')
                 : removedMonitor;
 
-            if (!WORKSPACE || WORKSPACE.index() < 0) {
+            if (!isWorkspaceAlive(WORKSPACE)) {
                 return GLib.SOURCE_REMOVE;
             }
 
@@ -2270,7 +2273,7 @@ export class WindowHandler {
                     .getMonitorWorkspaceWindows(WORKSPACE, MONITOR)
                     .filter(w => w.get_id() !== removedId);
                 if (allRelatedWindows.length === 0) {
-                    if (WORKSPACE.index() < 0) {
+                    if (!isWorkspaceAlive(WORKSPACE)) {
                         Logger.log('_windowRemoved: Workspace already destroyed, skipping cleanup');
                         return GLib.SOURCE_REMOVE;
                     }

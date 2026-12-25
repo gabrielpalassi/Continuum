@@ -23,6 +23,7 @@ export class ResizeHandler {
         this._sizeChanged = false;
         this._resizeOverflowWindow = null;
         this._resizeInOverflow = false;
+        this._resizeStart = null;
         this._resizeGracePeriod = null;
         this._resizeDebounceTimeout = null;
         this._lastResizeWindow = null;
@@ -75,7 +76,7 @@ export class ResizeHandler {
         this._constraintRebalanceQueued = true;
         this._timeoutRegistry.addIdle(() => {
             this._constraintRebalanceQueued = false;
-            if (workspace && workspace.index() >= 0) {
+            if (isWorkspaceAlive(workspace)) {
                 this.tilingManager.rebalanceSmartResize(workspace, monitor);
             }
             return GLib.SOURCE_REMOVE;
@@ -179,10 +180,23 @@ export class ResizeHandler {
     }
 
     onResizeBegin(window, grabpo) {
-        this._resizeInOverflow = false;
+        this._clearResizeOverflow();
         this._lastResizeTileTime = 0;
         this.animationsManager.setResizingWindow(window.get_id());
 
+        const {width, height} = window.get_frame_rect();
+        this._resizeStart = {id: window.get_id(), width, height};
+        Logger.log(`Tracking resize for window ${window.get_id()}, grabpo=${grabpo}`);
+    }
+
+    // An edge click must not cancel a pending target. Once the frame changes,
+    // the grab owns sizing even if it later returns to the original dimensions.
+    _trackResize(window) {
+        const start = this._resizeStart;
+        if (start?.id !== window.get_id()) return;
+        const rect = window.get_frame_rect();
+        if (rect.width === start.width && rect.height === start.height) return;
+        this._resizeStart = null;
         // Always clear pending resize targets so manual resize takes precedence
         ShellState.set(window, 'targetSmartResizeSize', null);
         ShellState.remove(window, 'targetRestoredSize');
@@ -192,11 +206,30 @@ export class ResizeHandler {
             );
             ShellState.set(window, 'isSmartResizing', false);
         }
+    }
 
-        Logger.log(`Tracking resize for window ${window.get_id()}, grabpo=${grabpo}`);
+    _clearResizeOverflow() {
+        const window = this._resizeOverflowWindow;
+        if (this._resizeInOverflow && isWindowAlive(window))
+            window.get_compositor_private().opacity = 255;
+        this._resizeInOverflow = false;
+        this._resizeOverflowWindow = null;
+    }
+
+    abandonResize() {
+        this._resizeStart = null;
+        this._clearResizeOverflow();
+        this.animationsManager.setResizingWindow(null);
     }
 
     onResizeEnd(window, grabpo, skipTiling) {
+        this._trackResize(window);
+        const unchanged = this._resizeStart?.id === window.get_id();
+        this._resizeStart = null;
+        if (unchanged) {
+            this.abandonResize();
+            return;
+        }
         // Keep resizingWindowId set during final retile to prevent animation jiggle
         Logger.log(`Resize ended for window ${window.get_id()}`);
 
@@ -235,13 +268,16 @@ export class ResizeHandler {
 
         this._resizeGracePeriod = monotonicNow();
 
-        if (this._resizeInOverflow || this._resizeOverflowWindow === window) {
+        // The final size change can fall inside the live resize throttle.
+        const overflow = this._resizeOverflowWindow === window;
+        this._clearResizeOverflow();
+        const oldWorkspace = window.get_workspace();
+        if (
+            overflow &&
+            oldWorkspace &&
+            !this.tilingManager.canFitWindow(window, oldWorkspace, window.get_monitor())
+        ) {
             Logger.log('Resize ended with overflow - moving window to new workspace');
-            this._resizeInOverflow = false;
-            const actor = window.get_compositor_private();
-            if (actor) actor.opacity = 255;
-
-            const oldWorkspace = window.get_workspace();
             this.windowingManager.moveOversizedWindow(window).then(newWorkspace => {
                 if (newWorkspace) {
                     afterAnimations(
@@ -261,7 +297,6 @@ export class ResizeHandler {
                     );
                 }
             });
-            this._resizeOverflowWindow = null;
         } else if (!isEdgeTiled && !skipTiling) {
             this.tilingManager.savePreferredSize(window);
             this.tilingManager.invalidateLayoutCache();
@@ -463,6 +498,7 @@ export class ResizeHandler {
 
     onSizeChanged = (_, win) => {
         const window = win.meta_window;
+        this._trackResize(window);
         if (!this._sizeChanged && !this.windowingManager.isExcluded(window)) {
             if (!this.windowingManager.isRelated(window)) return;
 
@@ -782,10 +818,7 @@ export class ResizeHandler {
                         );
                     } else {
                         if (canFit && this._resizeInOverflow) {
-                            this._resizeInOverflow = false;
-                            this._resizeOverflowWindow = null;
-                            const actor = window.get_compositor_private();
-                            if (actor) actor.opacity = 255;
+                            this._clearResizeOverflow();
                             Logger.log(`Window ${window.get_id()} recovered from resize overflow`);
                         }
 
@@ -925,9 +958,9 @@ export class ResizeHandler {
             this._timeoutRegistry.remove(this._resizeDebounceTimeout);
             this._resizeDebounceTimeout = null;
         }
-        this._resizeInOverflow = false;
-        this._resizeOverflowWindow = null;
+        this._clearResizeOverflow();
         this._sizeChanged = false;
+        this._resizeStart = null;
         this._resizeGracePeriod = null;
         this._lastResizeWindow = null;
         this._lastResizeTime = 0;

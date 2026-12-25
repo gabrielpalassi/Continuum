@@ -91,7 +91,8 @@ export async function runScenario({expectAnimation = false} = {}) {
     const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const startFrame = frame(dragged);
     const start = {x: startFrame.x + startFrame.width / 2, y: startFrame.y + 12};
-    const sourceArea = workArea(dragged.get_workspace(), dragged.get_monitor());
+    const sourceMonitor = dragged.get_monitor();
+    const sourceArea = workArea(dragged.get_workspace(), sourceMonitor);
     const primaryArea = workArea(dragged.get_workspace(), primaryMonitor);
     const destination = center(primaryArea);
     const sourceSeam = {x: sourceArea.x + 1, y: sourceArea.y + sourceArea.height / 2};
@@ -155,12 +156,19 @@ export async function runScenario({expectAnimation = false} = {}) {
             () => state.grabHandler._dragMonitorId === primaryMonitor,
             'drag previews to follow the pointer onto the primary monitor'
         );
-        if (expectAnimation) {
-            await waitUntil(
-                () => state.grabHandler._chosenLayout !== null,
-                'the destination drag layout to be selected'
+        await waitUntil(
+            () => state.grabHandler._chosenLayout !== null,
+            'the destination drag layout to be selected'
+        );
+        if (!expectAnimation) {
+            // A delayed resize from the headerbar restore can retile the source
+            // after the pointer has already selected a destination preview.
+            state.tilingManager.tileWorkspaceWindows(
+                dragged.get_workspace(),
+                null,
+                sourceMonitor,
+                true
             );
-        } else {
             await waitUntil(
                 () => paintedHintIn(state.drawingManager, primaryArea, true),
                 'the mosaic hint to be painted above the primary-monitor window'
